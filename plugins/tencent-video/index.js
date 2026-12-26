@@ -1089,13 +1089,14 @@ export default function createPlugin(host) {
     }
   }
 
-  async function fetchVinfo(vid, cid, defn, hevc, cookies) {
+  async function fetchVinfo(vid, cid, defn, hevc, cookies, hls = false) {
     const guid = cookieGuid(cookies || {});
     const page = pageUrlFor(cid, vid);
     const ckey = await makeCkey(vid, cid, guid);
     const query = [
       ['vid', vid], ['cid', cid || ''], ['cKey', ckey], ['encryptVer', '8.1'],
-      ['spcaptiontype', '1'], ['sphls', '0'], ['dtype', '1'], ['defn', defn], ['spsrt', '2'],
+      ['spcaptiontype', '1'], ['sphls', hls ? '2' : '0'], ['dtype', hls ? '3' : '1'],
+      ['defn', defn], ['spsrt', '2'],
       ['sphttps', '1'], ['otype', 'json'], ['spwm', '1'], ['hevclv', hevc ? '28' : '0'],
       ['drm', '40'], ['spvideo', '4'], ['spsfrhdr', '100'], ['host', 'v.qq.com'],
       ['referer', 'v.qq.com'], ['ehost', page], ['appVer', APP_VER], ['platform', PLATFORM],
@@ -1163,6 +1164,16 @@ export default function createPlugin(host) {
     return Number.isFinite(hV) && Number.isFinite(hE) && Math.abs(hV - hE) <= 8;
   }
 
+  function hlsQualityMatches(vi, entry) {
+    if (!vi || typeof vi !== 'object' || !entry) return false;
+    const hV = Number(vi.vh);
+    const hE = Number(entry.height);
+    if (Number.isFinite(hV) && hV > 0 && Number.isFinite(hE) && hE > 0 && Math.abs(hV - hE) <= 8) return true;
+    const wV = Number(vi.vw);
+    const wE = Number(entry.width);
+    return Number.isFinite(wV) && wV > 0 && Number.isFinite(wE) && wE > 0 && Math.abs(wV - wE) <= 8;
+  }
+
   function pickStreamBase(vi) {
     const ui = vi && vi.ul && Array.isArray(vi.ul.ui) ? vi.ul.ui : [];
     for (const entry of ui) {
@@ -1210,6 +1221,51 @@ export default function createPlugin(host) {
     const source = {
       id: defn + (hevc ? '-hevc' : '-avc'),
       label, url, mimeType: 'video/mp4',
+      quality: defn.slice(0, 40),
+      expiresAt: Number.isFinite(Number(vi.ct)) && Number(vi.ct) > 0 ? Math.floor(Date.now() + Number(vi.ct) * 1000) : null,
+      headers: {Referer: VQQ + '/'},
+    };
+    if (height) source.height = height;
+    const bandwidth = Number(entry.bandwidth);
+    if (Number.isFinite(bandwidth) && bandwidth > 0) source.bandwidth = bandwidth;
+    if (trial) source.trial = true;
+    return source;
+  }
+
+  function makeHlsSource(vid, defn, entry, d, hevc) {
+    if (!d || !d.vl || !Array.isArray(d.vl.vi) || !d.vl.vi[0]) return null;
+    const vi = d.vl.vi[0];
+    if (!hlsQualityMatches(vi, entry)) return null;
+    const ui = vi.ul && Array.isArray(vi.ul.ui) ? vi.ul.ui : [];
+    let url = '';
+    for (const entryUi of ui) {
+      if (!entryUi || typeof entryUi.url !== 'string') continue;
+      const raw = entryUi.url.trim();
+      if (!/^https:\/\//i.test(raw)) continue;
+      if (!/\.m3u8(?:\?|$)/i.test(raw)) continue;
+      if (!allowedHost(hostOf(raw))) continue;
+      if (/[\x00-\x20\x7f\\]/.test(raw)) continue;
+      url = raw;
+      break;
+    }
+    if (!url) return null;
+    const preview = Number(d.preview);
+    const td = Number(vi.td);
+    const trial = Number.isFinite(preview) && preview > 0 && Number.isFinite(td) && td > 0 && preview < td * 0.85;
+    const height = positiveInt(entry.height) || positiveInt(vi.vh);
+    const audioBw = Number(entry.audiobandwidth);
+    const name = oneLine(entry.sname || QUALITY_LABELS[defn] || defn, 30);
+    const resolution = oneLine(entry.resolution || (height ? height + 'P' : ''), 16);
+    const parts = [];
+    if (resolution) parts.push(resolution);
+    parts.push(name);
+    if (Number.isFinite(audioBw) && audioBw > 0) parts.push('音频 ' + Math.round(audioBw / 1000) + 'kbps');
+    if (trial) parts.push('试看 ' + Math.round(preview) + ' 秒');
+    let label = parts.join(' · ') + ' · HLS';
+    if (label.length > 100) label = label.slice(0, 100);
+    const source = {
+      id: defn + (hevc ? '-hevc' : '-avc') + '-hls',
+      label, url, mimeType: 'application/vnd.apple.mpegurl',
       quality: defn.slice(0, 40),
       expiresAt: Number.isFinite(Number(vi.ct)) && Number(vi.ct) > 0 ? Math.floor(Date.now() + Number(vi.ct) * 1000) : null,
       headers: {Referer: VQQ + '/'},
@@ -1306,8 +1362,18 @@ export default function createPlugin(host) {
         return null;
       }
     });
-    const settled = await Promise.all(requests);
-    const found = settled.filter(Boolean);
+    const hlsRequests = ladder.map(async (entry) => {
+      try {
+        const data = await fetchVinfo(vid, cid, entry.name, hevc, cookies, true);
+        const source = makeHlsSource(vid, entry.name, entry, data, hevc);
+        if (!source) return null;
+        return {source, entry};
+      } catch {
+        return null;
+      }
+    });
+    const [settled, hlsSettled] = await Promise.all([Promise.all(requests), Promise.all(hlsRequests)]);
+    const found = [...settled.filter(Boolean), ...hlsSettled.filter(Boolean)];
     if (!found.length) {
       if (!isLoggedInCookies(cookies)) {
         throw host.error('AUTH_REQUIRED', '该内容需要登录腾讯视频账号后播放；若为会员内容还需腾讯视频 VIP 会员');
@@ -1316,7 +1382,8 @@ export default function createPlugin(host) {
     }
     found.sort((a, b) => (prefRank(b.entry.name, b.entry, pref) - prefRank(a.entry.name, a.entry, pref))
       || (Number(b.source.height || 0) - Number(a.source.height || 0))
-      || (Number(b.source.bandwidth || 0) - Number(a.source.bandwidth || 0)));
+      || (Number(b.source.bandwidth || 0) - Number(a.source.bandwidth || 0))
+      || (Number(b.source.mimeType === 'application/vnd.apple.mpegurl') - Number(a.source.mimeType === 'application/vnd.apple.mpegurl')));
     const sources = found.slice(0, 30).map((row) => row.source);
     return {
       kind: 'video',

@@ -154,7 +154,7 @@ function episodePayload(pageContext, nonce = '0') {
   };
 }
 
-function vinfoFixture(defn, {preview = 2751, mismatch = false, subtitles = false} = {}) {
+function vinfoFixture(defn, {preview = 2751, mismatch = false, subtitles = false, hls = false} = {}) {
   const ladder = LADDER;
   let entry = ladder.find(row => row.name === defn) || ladder[2];
   const vi = {
@@ -162,7 +162,9 @@ function vinfoFixture(defn, {preview = 2751, mismatch = false, subtitles = false
     fvkey: mismatch ? '' : 'VKEY_' + entry.name + '_ABCDEFGHIJKLMN',
     fs: mismatch ? 999999 : entry.fs, vw: entry.width, vh: entry.height,
     td: '2751.55', ct: 21600, br: entry.height,
-    ul: {ui: [{url: PLAY_BASE, vt: 203}]},
+    ul: {ui: [{url: hls
+      ? 'https://vlive.qqvideo.tc.qq.com/Z_test/' + entry.name + '.ts.m3u8?ver=4'
+      : PLAY_BASE, vt: hls ? 2803 : 203}]},
   };
   const payload = {
     dltype: 1, em: 0, exem: 0, login: 0, preview,
@@ -497,7 +499,12 @@ test('播放：多画质线路、音质码率标签、试看标识、首选画�
   assert.equal(result.subtitles.length, 1);
   assert.deepEqual({label: result.subtitles[0].label, language: result.subtitles[0].language, mimeType: result.subtitles[0].mimeType},
     {label: '简体中文', language: 'zh-cn', mimeType: 'text/vtt'});
-  assert.ok(queries.every(row => row.vid === VID && row.cid === COVER && row.sphls === '0' && row.dtype === '1' && row.spsrt === '2'));
+  const mp4Queries = queries.filter(row => row.sphls === '0');
+  const hlsQueries = queries.filter(row => row.sphls === '2');
+  assert.ok(mp4Queries.length >= 3);
+  assert.ok(hlsQueries.length >= 3);
+  assert.ok(mp4Queries.every(row => row.vid === VID && row.cid === COVER && row.dtype === '1' && row.spsrt === '2'));
+  assert.ok(hlsQueries.every(row => row.vid === VID && row.cid === COVER && row.dtype === '3' && row.spsrt === '2'));
   assert.ok(queries.every(row => /^[0-9A-F]{96,}$/.test(row.ckey)));
 
   const preferred = await invoke('resolve', {...input, preferredLevel: '480p'});
@@ -533,6 +540,28 @@ test('播放：合集 ID 被当作 chapterId 时自动回退到首集', async ()
   assert.equal(result.kind, 'video');
   assert.deepEqual(result.sources.map(row => row.id), ['shd-avc', 'hd-avc', 'sd-avc']);
   assert.equal(episodeRequests, 1);
+});
+
+test('播放：HLS 线路优先于同档 MP4，且只使用已授权 CDN', async () => {
+  const {invoke} = await makeFixture(async (url) => {
+    if (url.hostname === 'h5vv6.video.qq.com' && url.pathname === '/getvinfo') {
+      const hls = url.searchParams.get('sphls') === '2';
+      return jsonp(vinfoFixture(url.searchParams.get('defn'), {hls}));
+    }
+    return null;
+  });
+
+  const result = await invoke('resolve', {itemId: COVER, chapterId: VID});
+  assert.deepEqual(result.sources.map(row => row.id),
+    ['shd-avc-hls', 'shd-avc', 'hd-avc-hls', 'hd-avc', 'sd-avc-hls', 'sd-avc']);
+  const first = result.sources[0];
+  assert.equal(first.mimeType, 'application/vnd.apple.mpegurl');
+  assert.equal(first.url, 'https://vlive.qqvideo.tc.qq.com/Z_test/shd.ts.m3u8?ver=4');
+  assert.equal(first.headers.Referer, 'https://v.qq.com/');
+  assert.match(first.label, /HLS/);
+  assert.equal(first.height, 720);
+  assert.equal(first.bandwidth, 500000);
+  assert.ok(Number.isInteger(first.expiresAt) && first.expiresAt > Date.now());
 });
 
 test('播放：VIP 试看标记与未登录不可播内容', async () => {

@@ -17,7 +17,7 @@
 - **搜索**：`search({query, page})`，只返回腾讯视频可播放的合集正片：合并 `normalList` 与 `areaBoxList`，过滤爱奇艺/优酷等外部平台独占结果与明显解说/片花合集；仅在没有合集时回退单视频。带分页、封面、演职员与简介。
 - **详情**：`detail({itemId})`，支持合集 `cid` 与单视频 `vid:<vid>`；合集返回简介、演员、导演、年份、类型、总集数与标签。
 - **选集**：`chapters({itemId, page})`，按腾讯视频 `vsite_episode_list` 分页（实测 46 集分 `30 + 16` 两页），自动过滤预告；单视频返回单个“正片”章节。
-- **播放与画质/音质**：`resolve({itemId, chapterId, preferredLevel})` 返回多档 MP4 线路（如 720P / 480P / 270P；会员账号可出更高档），每条线路标签显示实际**音频码率**；支持首选画质、`H.264 / H.265` 编码偏好、试看时长与字幕轨映射。
+- **播放与画质/音质**：`resolve({itemId, chapterId, preferredLevel})` 返回多档线路（如 720P / 480P / 270P；会员账号可出更高档），同时请求 **HLS**（`application/vnd.apple.mpegurl`）和 **MP4**，HLS 优先、MP4 兜底；每条线路标签显示实际**音频码率**；支持首选画质、`H.264 / H.265` 编码偏好、试看时长与字幕轨映射。若某个网络下播放器仍不开始，可在 Orbis 的「解析协议」里切换 HLS / MP4。
   - 腾讯网页 VOD 公开接口没有独立音质档位，音频码率随视频清晰度变化；选择更高清晰度通常会获得更高音频码率（如 270P≈31kbps、480P≈48kbps、720P≈63kbps）。
   - 兼容宿主把 `vid:` 前缀或合集 ID 作为 `chapterId` 传入；合集未选集时自动回退首集。
 - **试看识别**：未登录/无会员的 VIP 内容会返回 `trial: true` 的试看线路（实测《庆余年》试看 220 秒）。
@@ -29,7 +29,7 @@
 
 ## 清单与权限
 
-- `id`: `org.orbis.tencentvideo`，`mediaType`: `video`，`version`: `1.2.0`，`apiVersion`: `0.1`
+- `id`: `org.orbis.tencentvideo`，`mediaType`: `video`，`version`: `1.3.0`，`apiVersion`: `0.1`
 - `features`: `browse`、`account`、`accountProfile`、`library`、`accountSync:progress`、`accountSync:history`、`danmaku`
 - `permissions.network.origins`：
   - `https://v.qq.com` — 登录页与主站
@@ -54,13 +54,13 @@
 npm test
 ```
 
-离线夹具测试覆盖：发现页 `latest()` 映射/翻页/频道设置、搜索正片过滤（含 `areaBoxList`、外部平台与解说合集过滤）与分页、合集/单视频详情、选集分页与预告过滤、多画质/试看/首选画质/字幕、分享链接、弹幕搜索与抽样、账号资料、观看历史分页、进度写入，以及历史接口拒绝自定义请求头后的无头重试。
+离线夹具测试覆盖：发现页 `latest()` 映射/翻页/频道设置、搜索正片过滤（含 `areaBoxList`、外部平台与解说合集过滤）与分页、合集/单视频详情、选集分页与预告过滤、多画质/HLS 与 MP4 双协议/试看/首选画质/字幕、分享链接、弹幕搜索与抽样、账号资料、观看历史分页、进度写入，以及历史接口拒绝自定义请求头后的无头重试。
 
 ### 已完成的实测（2026-12-26，当前网络环境）
 
-- 离线单测：15/15 通过（`node --test test/tencent-video.test.mjs`）
-- 官方仓库 `npm test`：185/185 通过；`npm run check` 通过
-- 实网 smoke（腾讯视频公开接口，sandbox 模式）：4/4 阶段通过；发现页 `latest=22` 项、搜索 `庆余年`=9 项；《庆余年》详情/46 集分页/正片 3 条画质线路，媒体 Range 请求返回 `HTTP 206`；《庆余年》第二集弹幕 10000 档 9090 条覆盖全片
+- 离线单测：16/16 通过（`node --test test/tencent-video.test.mjs`）
+- 官方仓库 `npm test`：186/186 通过；`npm run check` 通过
+- 实网 smoke（腾讯视频公开接口，sandbox 模式）：4/4 阶段通过；发现页 `latest=24` 项、搜索 `仙逆`=7 项；《仙逆》详情/第 01 话 `4` 条线路，首选 `720P · 准高清 · 音频 63kbps · HLS`，HLS m3u8 探测 `HTTP 200`（24.5 KB）；另测《庆余年》46 集分页与 MP4 Range `HTTP 206`、弹幕 10000 档 9090 条覆盖全片
 - ZIP 打包校验通过：`dist/tencent-video-orbis.zip`（源码与测试同仓库；ZIP 仅含 `manifest.json` 与 `index.js`）
 
 ### 已知边界
