@@ -131,7 +131,9 @@ export default function createPlugin(host) {
   }
 
   function chapterVid(raw) {
-    return safeToken(typeof raw === 'string' ? raw : '', '剧集标识');
+    let value = typeof raw === 'string' ? raw.trim() : '';
+    if (value.startsWith('vid:')) value = value.slice(4);
+    return safeToken(value, '剧集标识');
   }
 
   function pageNumber(value) {
@@ -232,9 +234,21 @@ export default function createPlugin(host) {
     if (Number.isFinite(errcode) && errcode !== 0) {
       throw host.error('HTTP_ERROR', '腾讯视频搜索接口返回错误（errcode=' + errcode + '）');
     }
-    const list = data && data.normalList && Array.isArray(data.normalList.itemList)
-      ? data.normalList.itemList : [];
-    return list;
+    const out = [];
+    const append = (list) => {
+      if (Array.isArray(list)) for (const item of list) out.push(item);
+    };
+    append(data && data.normalList && data.normalList.itemList);
+    const boxes = data && Array.isArray(data.areaBoxList) ? data.areaBoxList : [];
+    for (const box of boxes) {
+      if (box && typeof box === 'object') append(box.itemList);
+    }
+    return out;
+  }
+
+  function isClipTitle(title) {
+    return /解说|解读|盘点|混剪|速看|一口气|影评|吐槽|拆解|解析|预告|花絮|片花|片段|看点|路透|幕后|采访|特辑|彩蛋|先导|定档|官宣|物料|直拍|reaction|纯享|精彩cut|名场面|原型|看懂|读懂|带你|冷知识|未解之谜|人物志|故事会|故事|真实|伏笔|揭秘|为什么|是怎么|深度|精讲|有声|细说|扒一扒|抢先看|那些事|那些事儿|内幕|真相|谜团/i
+      .test(title || '');
   }
 
   function cacheKeyForItem(itemId) {
@@ -258,6 +272,18 @@ export default function createPlugin(host) {
     } catch {
       return null;
     }
+  }
+
+  function isExternalOnlyCover(info) {
+    const sites = [];
+    for (const key of ['episodeSites', 'playSites']) {
+      const list = info && Array.isArray(info[key]) ? info[key] : [];
+      for (const site of list) {
+        if (site && typeof site === 'object') sites.push(site);
+      }
+    }
+    if (!sites.length) return false; // 没有平台信息时不武断过滤
+    return !sites.some((site) => site.enName === 'qq' || site.showName === '腾讯视频');
   }
 
   function mapSearchItem(raw) {
@@ -313,8 +339,20 @@ export default function createPlugin(host) {
     if (kind === 'cover' && totalEpisode) item.chapterCount = totalEpisode;
     return {
       item, kind, rawId, title, info, year, cover, description, directors, actors, tags, metadata,
-      totalEpisode, episodeSites: epSites,
+      totalEpisode, episodeSites: epSites, externalOnly: kind === 'cover' && isExternalOnlyCover(info),
     };
+  }
+
+  function compactTitle(text) {
+    return String(text || '').toLowerCase()
+      .replace(/[\s《》〈〉「」『』:：·•\-_—,.!?！？、'"“”‘’()（）\[\]【】]/g, '');
+  }
+
+  function matchesQuery(title, query) {
+    const t = compactTitle(title);
+    const q = compactTitle(query);
+    if (!t || !q) return false;
+    return t.includes(q) || (t.length >= 2 && q.includes(t));
   }
 
   function cachePayload(mapped) {
@@ -1230,8 +1268,10 @@ export default function createPlugin(host) {
   async function resolveVideo(input) {
     const info = splitItemId(input && input.itemId);
     let vid = info.vid;
-    const rawChapterId = input && input.chapterId !== undefined && input.chapterId !== null && input.chapterId !== ''
+    let rawChapterId = input && input.chapterId !== undefined && input.chapterId !== null && input.chapterId !== ''
       ? String(input.chapterId) : '';
+    // 部分宿主在合集尚未选集时会把合集 ID 直接当作 chapterId 传入；按首集处理。
+    if (info.kind === 'cover' && (rawChapterId === info.cid || rawChapterId === 'cid:' + info.cid)) rawChapterId = '';
     if (rawChapterId && !(info.kind === 'video' && rawChapterId === info.vid)) {
       vid = chapterVid(rawChapterId);
     }
@@ -1417,6 +1457,7 @@ export default function createPlugin(host) {
       if (!mapped) continue;
       if (seenAnime.has(mapped.item.id)) continue;
       seenAnime.add(mapped.item.id);
+      if (mapped.externalOnly) continue;
       if (mapped.kind === 'cover') {
         let chapters = [];
         try {
@@ -1643,13 +1684,39 @@ export default function createPlugin(host) {
       const query = oneLine(input && input.query, 100);
       if (!query) return {items: [], nextPage: null};
       const rawList = await searchRaw(query, page);
-      const items = [];
+      const mappedList = [];
       const seen = new Set();
       for (const raw of rawList) {
         const mapped = mapSearchItem(raw);
-        if (!mapped) continue;
-        if (seen.has(mapped.item.id)) continue;
+        if (!mapped || seen.has(mapped.item.id)) continue;
         seen.add(mapped.item.id);
+        mappedList.push(mapped);
+      }
+      // 腾讯视频综合搜索会把单视频解说/片段排在合集前面，正片合集多在 areaBoxList 中。
+      // 有正片合集时只返回合集；没有合集时才回退到单视频，并过滤明显的解说/片段标题。
+      const wantsClip = /解说|解读|盘点|混剪|速看|一口气|影评|吐槽|拆解|解析|预告|花絮|片段|彩蛋|名场面|纯享/i.test(query);
+      const allCovers = mappedList.filter((mapped) => mapped.kind === 'cover');
+      const playableCovers = allCovers.filter((mapped) => !mapped.externalOnly);
+      const covers = wantsClip ? playableCovers : playableCovers.filter((mapped) => !isClipTitle(mapped.title));
+      const matchingAllCovers = allCovers.filter((mapped) => matchesQuery(mapped.title, query));
+      const matchingCovers = covers.filter((mapped) => matchesQuery(mapped.title, query));
+      let chosen = matchingCovers;
+      if (!chosen.length) {
+        if (matchingAllCovers.length) {
+          // 查询命中了合集，但它们在爱奇艺/优酷等外部平台或只是解说合集；宁可不显示无关条目。
+          chosen = [];
+        } else {
+          // 查询可能是演员或题材；没有标题命中时保留腾讯搜索给出的相关正片。
+          chosen = covers;
+        }
+      }
+      if (!chosen.length && !matchingAllCovers.length && !playableCovers.length) {
+        const singles = mappedList.filter((mapped) => mapped.kind === 'video');
+        const clean = singles.filter((mapped) => !isClipTitle(mapped.title));
+        chosen = clean.length ? clean : (wantsClip ? singles : []);
+      }
+      const items = [];
+      for (const mapped of chosen) {
         items.push(mapped.item);
         await cacheItem(mapped.item.id, cachePayload(mapped));
         if (items.length >= 1000) break;

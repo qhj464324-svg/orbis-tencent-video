@@ -1,7 +1,7 @@
 {
   "id": "org.orbis.tencentvideo",
   "name": "腾讯视频",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": "0.1",
   "mediaType": "video",
   "entry": "index.js",

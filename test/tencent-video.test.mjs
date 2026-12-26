@@ -33,36 +33,54 @@ function jsonp(data) {
   return {status: 200, body: 'QZOutputJson=' + JSON.stringify(data) + ';'};
 }
 
-function searchRawItems(pagenum) {
+function searchPayloadData(pagenum) {
   const cover = {
     doc: {id: 'mzc002001wf6pjn', dataType: 2},
     videoInfo: {
       title: '庆余年<em>第三季</em>', year: 2026, typeName: '电视剧', area: '内地',
       directors: ['测试导演'], actors: ['测试演员甲', '测试演员乙'], imgUrl: IMAGE, descrip: '测试简介',
-      episodeSites: [{totalEpisode: 46, episodeInfoList: [{id: 'i0032qxbi2v', title: '1', play_title: '庆余年 第01集'}]}],
+      episodeSites: [{enName: 'qq', showName: '腾讯视频', totalEpisode: 46,
+        episodeInfoList: [{id: 'i0032qxbi2v', title: '1', play_title: '庆余年 第01集'}]}],
     },
   };
   const single = {
     doc: {id: SINGLE, dataType: 1},
     videoInfo: {
-      title: '单视频片段', year: 0, typeName: '综艺', area: '内地',
+      title: '单视频片段：庆余年名场面', year: 0, typeName: '综艺', area: '内地',
       directors: [], actors: ['测试演员丙'], imgUrl: '//puui.qpic.cn/single.jpg', descrip: '单视频简介',
     },
   };
   if (pagenum === 0) {
-    const items = [cover, single];
-    for (let i = 2; i < 30; i += 1) {
-      items.push({doc: {id: 'rec_query_' + i, dataType: 0}, videoInfo: {title: '推荐词'}});
+    // 综合搜索把单视频片段放在 normalList，真正的合集可能在 areaBoxList。
+    const normal = [single];
+    for (let i = 1; i < 30; i += 1) {
+      normal.push({doc: {id: 'rec_query_' + i, dataType: 0}, videoInfo: {title: '推荐词'}});
     }
-    return items;
+    return {
+      errcode: 0,
+      normalList: {totalNum: 400, itemList: normal},
+      areaBoxList: [{itemList: [cover]}],
+    };
   }
   if (pagenum === 1) {
-    return [{
-      doc: {id: 'mzc002002kqssyu', dataType: 2},
-      videoInfo: {title: '庆余年第二季', year: 2024, typeName: '电视剧', area: '内地', imgUrl: IMAGE, descrip: '第二季简介'},
-    }];
+    return {
+      errcode: 0,
+      normalList: {totalNum: 400, itemList: [{
+        doc: {id: 'mzc002002kqssyu', dataType: 2},
+        videoInfo: {title: '庆余年第二季', year: 2024, typeName: '电视剧', area: '内地', imgUrl: IMAGE, descrip: '第二季简介',
+          episodeSites: [{enName: 'qq', showName: '腾讯视频', episodeInfoList: []}]},
+      }]},
+      areaBoxList: [],
+    };
   }
-  return [];
+  return {errcode: 0, normalList: {totalNum: 0, itemList: []}, areaBoxList: []};
+}
+
+function searchRawItems(pagenum) {
+  const data = searchPayloadData(pagenum);
+  const out = [...data.normalList.itemList];
+  for (const box of data.areaBoxList) out.push(...(box.itemList || []));
+  return out;
 }
 
 function introPayload() {
@@ -289,13 +307,13 @@ test('搜索：字段映射、HTTPS 归一化、分页与错误隔离', async ()
     assert.equal(body.version, '25071701');
     assert.equal(body.pagesize, 30);
     seen.push(body.pagenum);
-    return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 400, itemList: searchRawItems(body.pagenum)}}});
+    return plain({ret: 0, data: searchPayloadData(body.pagenum)});
   });
 
   const first = await invoke('search', {query: '庆余年', page: 1});
   assert.deepEqual(seen, [0]);
   assert.equal(first.nextPage, 2);
-  assert.equal(first.items.length, 2);
+  assert.equal(first.items.length, 1);
   const cover = first.items[0];
   assert.equal(cover.id, 'mzc002001wf6pjn');
   assert.equal(cover.title, '庆余年第三季');
@@ -304,11 +322,6 @@ test('搜索：字段映射、HTTPS 归一化、分页与错误隔离', async ()
   assert.deepEqual(cover.authors, ['测试导演']);
   assert.equal(cover.chapterCount, 46);
   assert.deepEqual(cover.tags, ['电视剧', '内地', '2026']);
-  const single = first.items[1];
-  assert.equal(single.id, 'vid:' + SINGLE);
-  assert.equal(single.url, 'https://v.qq.com/x/page/' + SINGLE + '.html');
-  assert.equal(single.cover.url, 'https://puui.qpic.cn/single.jpg');
-  assert.equal(single.credits.cast[0].name, '测试演员丙');
 
   const second = await invoke('search', {query: '庆余年', page: 2});
   assert.equal(second.nextPage, null);
@@ -320,6 +333,68 @@ test('搜索：字段映射、HTTPS 归一化、分页与错误隔离', async ()
 
   const failing = await makeFixture(async () => plain({ret: 10401, msg: 'denied'}));
   await assert.rejects(() => failing.plugin.search({query: '庆余年', page: 1}), err => err.code === 'HTTP_ERROR');
+});
+
+test('搜索回退：没有正片合集时才显示非解说单视频，解说片段被过滤', async () => {
+  const {invoke} = await makeFixture(async (url, input) => {
+    assert.ok(url.pathname.endsWith('/MbSearch'));
+    const body = JSON.parse(input.body);
+    if (body.query === '庆余年 解说') {
+      return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 1, itemList: [
+        {doc: {id: VID, dataType: 1}, videoInfo: {title: '庆余年解说：剧情解析', typeName: '综艺'}},
+      ]}, areaBoxList: []}});
+    }
+    return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 2, itemList: [
+      {doc: {id: SINGLE, dataType: 1}, videoInfo: {
+        title: '脱口秀完整版', typeName: '综艺', area: '内地', actors: ['测试演员丙'],
+        imgUrl: '//puui.qpic.cn/single.jpg', descrip: '完整单视频',
+      }},
+      {doc: {id: VID, dataType: 1}, videoInfo: {title: '脱口秀名场面片段', typeName: '综艺'}},
+    ]}, areaBoxList: []}});
+  });
+
+  const fallback = await invoke('search', {query: '脱口秀完整版', page: 1});
+  assert.equal(fallback.nextPage, null);
+  assert.equal(fallback.items.length, 1);
+  assert.equal(fallback.items[0].id, 'vid:' + SINGLE);
+  assert.equal(fallback.items[0].title, '脱口秀完整版');
+  assert.equal(fallback.items[0].url, 'https://v.qq.com/x/page/' + SINGLE + '.html');
+  assert.equal(fallback.items[0].cover.url, 'https://puui.qpic.cn/single.jpg');
+  assert.equal(fallback.items[0].credits.cast[0].name, '测试演员丙');
+
+  const wanted = await invoke('search', {query: '庆余年 解说', page: 1});
+  assert.deepEqual(wanted.items.map(row => row.title), ['庆余年解说：剧情解析']);
+  assert.equal(wanted.items[0].id, 'vid:' + VID);
+});
+
+test('搜索过滤：剔除爱奇艺/优酷独占与解说合集，只保留腾讯正片', async () => {
+  const {invoke} = await makeFixture(async (url, input) => {
+    assert.ok(url.pathname.endsWith('/MbSearch'));
+    const body = JSON.parse(input.body);
+    if (body.pagenum !== 0) {
+      return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 0, itemList: []}, areaBoxList: []}});
+    }
+    return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 0, itemList: []}, areaBoxList: [{itemList: [
+      {doc: {id: 'sdp0010051ttxdf', dataType: 2}, videoInfo: {
+        title: '狂飙', typeName: '电视剧', year: 2023,
+        playSites: [{enName: 'qiyi', showName: '播放源', totalEpisode: 39, episodeInfoList: [{url: 'https://www.iqiyi.com/x'}]}],
+      }},
+      {doc: {id: 'mzc00200kqssyu', dataType: 2}, videoInfo: {
+        title: '《狂飙》高启强团伙真实原型', typeName: '纪录片',
+        playSites: [{enName: 'qq', showName: '腾讯视频'}],
+      }},
+      {doc: {id: 'mzc00200zzzzzz', dataType: 2}, videoInfo: {
+        title: '狂飙', typeName: '电视剧', year: 2023,
+        episodeSites: [{enName: 'qq', showName: '腾讯视频', totalEpisode: 39, episodeInfoList: []}],
+        playSites: [{enName: 'qq', showName: '腾讯视频'}],
+      }},
+    ]}]}});
+  });
+
+  const result = await invoke('search', {query: '狂飙', page: 1});
+  assert.deepEqual(result.items.map(row => row.id), ['mzc00200zzzzzz']);
+  assert.equal(result.items[0].title, '狂飙');
+  assert.equal(result.items[0].chapterCount, 39);
 });
 
 test('详情：合集简介、演员、封面与单视频回退', async () => {
@@ -429,6 +504,35 @@ test('播放：多画质线路、音质码率标签、试看标识、首选画�
   assert.deepEqual(preferred.sources.map(row => row.id), ['hd-avc', 'shd-avc', 'sd-avc']);
   const settingPreferred = await invoke('resolve', {...input, settings: {preferredQuality: 'sd'}});
   assert.equal(settingPreferred.sources[0].id, 'sd-avc');
+
+  // 宿主可能把条目 ID 原样作为 chapterId（单视频常见），需兼容 vid: 前缀。
+  const prefixed = await invoke('resolve', {itemId: COVER, chapterId: 'vid:' + VID});
+  assert.equal(prefixed.sources[0].id, 'shd-avc');
+  const singlePrefixed = await invoke('resolve', {itemId: 'vid:' + SINGLE, chapterId: 'vid:' + SINGLE});
+  assert.equal(singlePrefixed.sources[0].id, 'shd-avc');
+});
+
+test('播放：合集 ID 被当作 chapterId 时自动回退到首集', async () => {
+  let episodeRequests = 0;
+  const {invoke} = await makeFixture(async (url, input) => {
+    if (url.hostname === 'pbaccess.video.qq.com' && url.pathname.includes('PageServer/GetPageData')) {
+      const body = JSON.parse(input.body);
+      assert.equal(body.page_params.page_id, 'vsite_episode_list');
+      assert.equal(body.page_params.cid, COVER);
+      episodeRequests += 1;
+      return plain(introDispatch(body.page_params));
+    }
+    if (url.hostname === 'h5vv6.video.qq.com' && url.pathname === '/getvinfo') {
+      assert.equal(url.searchParams.get('vid'), 'i0032qxbi2v');
+      return jsonp(vinfoFixture(url.searchParams.get('defn')));
+    }
+    return null;
+  });
+
+  const result = await invoke('resolve', {itemId: COVER, chapterId: COVER});
+  assert.equal(result.kind, 'video');
+  assert.deepEqual(result.sources.map(row => row.id), ['shd-avc', 'hd-avc', 'sd-avc']);
+  assert.equal(episodeRequests, 1);
 });
 
 test('播放：VIP 试看标记与未登录不可播内容', async () => {
@@ -483,7 +587,7 @@ test('分享链接：封面页与单视频页解析为播放结果', async () =>
 test('弹幕：目录搜索、分段拉取、样式映射、去重与上限抽样', async () => {
   const {plugin, invoke} = await makeFixture(async (url, input) => {
     if (url.hostname === 'pbaccess.video.qq.com' && url.pathname.endsWith('/MbSearch')) {
-      return plain({ret: 0, data: {errcode: 0, normalList: {totalNum: 1, itemList: searchRawItems(0)}}});
+      return plain({ret: 0, data: searchPayloadData(0)});
     }
     if (url.hostname === 'pbaccess.video.qq.com' && url.pathname.includes('PageServer/GetPageData')) {
       const body = JSON.parse(input.body);
