@@ -1,0 +1,14 @@
+{
+  "name": "orbis-tencent-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "腾讯视频 Orbis 0.1 连接器插件（搜索、详情、选集、多画质播放、弹幕、登录、观看历史与进度同步）",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}
