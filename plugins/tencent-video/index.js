@@ -1236,6 +1236,8 @@ export default function createPlugin(host) {
     if (!d || !d.vl || !Array.isArray(d.vl.vi) || !d.vl.vi[0]) return null;
     const vi = d.vl.vi[0];
     if (!hlsQualityMatches(vi, entry)) return null;
+    const playlist = vi.ul && typeof vi.ul.m3u8 === 'string' ? vi.ul.m3u8 : '';
+    if (Number(vi.drm) > 0 || /#EXT-X-(?:SESSION-)?KEY/i.test(playlist)) return null; // 不把 DRM/加密 HLS 当普通线路返回
     const ui = vi.ul && Array.isArray(vi.ul.ui) ? vi.ul.ui : [];
     let url = '';
     for (const entryUi of ui) {
