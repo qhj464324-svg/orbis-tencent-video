@@ -197,15 +197,16 @@ async function makeFixture(route, {cookies = ''} = {}) {
 test('manifest: 腾讯视频插件的声明、权限与设置完整', async () => {
   assert.equal(manifest.mediaType, 'video');
   assert.deepEqual(manifest.features, [
-    'account', 'accountProfile', 'library', 'accountSync:progress', 'accountSync:history', 'danmaku',
+    'browse', 'account', 'accountProfile', 'library', 'accountSync:progress', 'accountSync:history', 'danmaku',
   ]);
   for (const origin of ['https://v.qq.com', 'https://*.video.qq.com', 'https://*.tc.qq.com', 'https://*.smtcdns.com', 'https://*.qpic.cn']) {
     assert.ok(manifest.permissions.network.origins.includes(origin), origin);
   }
   const {plugin, invoke} = await makeFixture(async () => plain({}));
   const settings = await invoke('settings');
-  assert.deepEqual(settings.items.map(row => row.key), ['preferredQuality', 'codecPref', 'danmakuLimit']);
+  assert.deepEqual(settings.items.map(row => row.key), ['preferredQuality', 'codecPref', 'danmakuLimit', 'homeChannel']);
   assert.equal(settings.items[0].defaultValue, 'auto');
+  assert.equal(settings.items[3].defaultValue, '100101');
   const login = await invoke('loginUi');
   assert.equal(login.captureWebCookies, true);
   assert.equal(login.webLoginUrl, 'https://v.qq.com/');
@@ -215,6 +216,63 @@ test('manifest: 腾讯视频插件的声明、权限与设置完整', async () =
   await assert.rejects(() => plugin.detail({itemId: '..bad..'}), err => err.code === 'BAD_INPUT');
   await assert.rejects(() => plugin.search({query: 'x', page: 0}), err => err.code === 'BAD_INPUT');
   assert.deepEqual(await invoke('search', {query: '', page: 1}), {items: [], nextPage: null});
+});
+
+test('发现页：频道推荐流、字段映射、翻页与频道设置', async () => {
+  const seen = [];
+  const {invoke} = await makeFixture(async (url, input) => {
+    assert.equal(url.hostname, 'pbaccess.video.qq.com');
+    assert.ok(url.pathname.endsWith('PageService/getPage'));
+    assert.equal(url.searchParams.get('video_appid'), '3000010');
+    assert.equal(url.searchParams.get('vversion_platform'), '2');
+    assert.equal(input.method, 'POST');
+    const body = JSON.parse(input.body);
+    seen.push({channel: body.page_params.page_id, ctx: body.page_context});
+    assert.equal(body.page_params.page_type, 'channel');
+    assert.equal(body.page_params.scene, 'channel');
+    if (body.page_params.page_id === '100173') {
+      return plain({ret: 0, data: {CardList: [{type: 'pc_video', children_list: {list: {cards: [
+        {params: {cid: 'mzc00200mp8vo9b', title: '电影频道示例', ready_image_url: 'http://tv.puui.qpic.cn/cover.jpg'}},
+      ]}}}], has_next_page: false, page_context: null}});
+    }
+    if (body.page_context && body.page_context.cursor === 'page2') {
+      return plain({ret: 0, data: {CardList: [{type: 'pc_video', children_list: {list: {cards: [
+        {params: {cid: 'mzc002002kqssyu', title: '庆余年第二季', ready_image_url: 'https://vcover-hz-pic.puui.qpic.cn/cover2.jpg', main_genre: '古装', area_name: '内地'}},
+      ]}}}], has_next_page: false, page_context: null}});
+    }
+    return plain({ret: 0, data: {CardList: [
+      {type: 'pc_carousel', children_list: {list: {cards: [{params: {
+        cid: COVER, title: '庆余年<em>第三季</em>', ready_image_url: 'http://tv.puui.qpic.cn/cover1.jpg',
+        main_genre: '古装', area_name: '内地', type: '2',
+        label_info: 'actor_detail:{actor_name:"张若昀"};actor_detail:{actor_name:"李沁"}',
+      }}]}}},
+      {type: 'pc_video', children_list: {list: {cards: [{params: {
+        vid: SINGLE, title: '单视频片段', image_url: 'https://puui.qpic.cn/single.jpg', main_genre: '综艺', type: '10',
+      }}]}}},
+      {type: 'pc_video', children_list: {list: {cards: [{params: {cid: COVER, title: '重复项'}}]}}},
+    ], has_next_page: true, page_context: {cursor: 'page2'}}});
+  });
+
+  const first = await invoke('latest', {page: 1});
+  assert.equal(first.nextPage, 2);
+  assert.deepEqual(first.items.map(row => row.id), [COVER, 'vid:' + SINGLE]);
+  const cover = first.items[0];
+  assert.equal(cover.title, '庆余年第三季');
+  assert.equal(cover.url, 'https://v.qq.com/x/cover/' + COVER + '.html');
+  assert.equal(cover.cover.url, 'https://tv.puui.qpic.cn/cover1.jpg');
+  assert.deepEqual(cover.authors, ['张若昀', '李沁']);
+  assert.deepEqual(cover.tags, ['古装', '内地']);
+  assert.equal(cover.metadata.typeCode, '2');
+  assert.equal(first.items[1].url, 'https://v.qq.com/x/page/' + SINGLE + '.html');
+
+  const second = await invoke('latest', {page: 2});
+  assert.equal(second.nextPage, null);
+  assert.deepEqual(second.items.map(row => row.id), ['mzc002002kqssyu']);
+  assert.deepEqual(seen.map(row => row.ctx ? row.ctx.cursor : null), [null, null, 'page2']);
+
+  const movie = await invoke('latest', {page: 1, settings: {homeChannel: '100173'}});
+  assert.equal(movie.items[0].title, '电影频道示例');
+  assert.equal(seen.at(-1).channel, '100173');
 });
 
 test('搜索：字段映射、HTTPS 归一化、分页与错误隔离', async () => {

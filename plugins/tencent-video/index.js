@@ -12,6 +12,9 @@ export default function createPlugin(host) {
   const APP_VER = '3.5.57';
   const PLATFORM = '10901';
   const SEARCH_PAGE_SIZE = 30;
+  const CHANNEL_PAGE_URL = PBACCESS + '/trpc.vector_layout.page_view.PageService/getPage?video_appid=3000010&vversion_platform=2';
+  const DEFAULT_CHANNEL = '100101';
+  const CHANNEL_IDS = new Set(['100101', '100113', '100173', '100109', '100119', '100105', '100150', '120188']);
   // h5vv6 getvinfo 的 cKey 签名参数（与公开网页播放器一致）。
   const CKEY_KEY_HEX = '4f6bdaa39e2f8cb07f5e722d9edef314';
   const CKEY_IV_HEX = '01504af356e619cf2e42bba68c3f70f9';
@@ -321,6 +324,140 @@ export default function createPlugin(host) {
       directors: mapped.directors, actors: mapped.actors, tags: mapped.tags, metadata: mapped.metadata,
       totalEpisode: mapped.totalEpisode,
     };
+  }
+
+  // ---------- 发现页（频道推荐流） ----------
+
+  function channelIdFromSettings(settings) {
+    const raw = settings && typeof settings === 'object' && typeof settings.homeChannel === 'string'
+      ? settings.homeChannel.trim() : '';
+    return CHANNEL_IDS.has(raw) ? raw : DEFAULT_CHANNEL;
+  }
+
+  async function requestChannelPage(channelId, pageContext) {
+    const data = await postRpcJson(CHANNEL_PAGE_URL, {
+      page_params: {page_id: channelId, page_type: 'channel', scene: 'channel', new_mark_label_enabled: '1'},
+      page_context: pageContext || null,
+      page_bypass_params: {
+        params: {platform_id: 2, caller_id: 3000010, data_mode: 'default', user_mode: 'default', specified_strategy: ''},
+        scene: 'channel', app_version: '', abtest_bypass_id: '',
+      },
+    }, '腾讯视频发现页');
+    return data && typeof data === 'object' ? data : {};
+  }
+
+  function channelActors(raw) {
+    if (typeof raw !== 'string' || !raw) return [];
+    const names = [];
+    const seen = new Set();
+    const re = /actor_name\s*:\s*"([^"]{1,60})"/g;
+    let match;
+    while ((match = re.exec(raw)) && names.length < 12) {
+      const name = oneLine(match[1], 60);
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    return names;
+  }
+
+  function channelEntry(node) {
+    const title = oneLine(stripTags(node.title_pc || node.title || node.mz_title || ''), 200);
+    if (!title) return null;
+    const cidRaw = typeof node.cid === 'string' ? node.cid.trim() : '';
+    const vidRaw = typeof node.vid === 'string' ? node.vid.trim()
+      : (typeof node.window_vid === 'string' ? node.window_vid.trim() : '');
+    let kind; let id; let url; let rawId;
+    if (/^[A-Za-z0-9_-]{6,40}$/.test(cidRaw)) {
+      kind = 'cover'; rawId = cidRaw; id = cidRaw; url = VQQ + '/x/cover/' + cidRaw + '.html';
+    } else if (/^[A-Za-z0-9_-]{6,40}$/.test(vidRaw)) {
+      kind = 'video'; rawId = vidRaw; id = 'vid:' + vidRaw; url = VQQ + '/x/page/' + vidRaw + '.html';
+    } else {
+      return null;
+    }
+    const cover = imageUrl(node.ready_image_url || node.pic_1080x607 || node.image_url
+      || node.pic_750x422 || node.pic_276x386 || node.image_url_vertical || '');
+    const description = cleanText(stripTags(node.rec_normal_reason || node.stitle_pc || node.material_video_subtitle || ''), 1000);
+    const genreRaw = Array.isArray(node.main_genres) ? node.main_genres.join('/') : (node.main_genres || node.main_genre);
+    const genre = oneLine(genreRaw || '', 64);
+    const area = oneLine(node.area_name || node.areaName || '', 32);
+    const actors = channelActors(node.label_info);
+    const tags = [];
+    for (const tag of [genre, area]) {
+      if (tag && !tags.includes(tag) && tag.length <= 64 && tags.length < 16) tags.push(tag);
+    }
+    const metadata = {};
+    if (area) metadata.area = area;
+    if (genre) metadata.genre = genre;
+    if (node.type != null && node.type !== '') metadata.typeCode = String(node.type);
+    if (node.episode_updated) metadata.episodeUpdated = oneLine(node.episode_updated, 64);
+    const item = {id, title, url};
+    if (cover) item.cover = {url: cover};
+    if (description) item.description = description;
+    if (actors.length) {
+      item.authors = actors;
+      item.credits = {cast: actors.map((name) => ({name}))};
+    }
+    if (tags.length) item.tags = tags;
+    if (Object.keys(metadata).length) item.metadata = metadata;
+    return {item, kind, rawId};
+  }
+
+  function channelItems(data) {
+    const items = [];
+    const seen = new Set();
+    const stack = [data];
+    let visited = 0;
+    while (stack.length && visited < 5000 && items.length < 1000) {
+      const node = stack.pop();
+      visited += 1;
+      if (!node || typeof node !== 'object') continue;
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+        continue;
+      }
+      const mapped = channelEntry(node);
+      if (mapped && !seen.has(mapped.item.id)) {
+        seen.add(mapped.item.id);
+        items.push(mapped);
+      }
+      const keys = Object.keys(node);
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const value = node[keys[i]];
+        if (value && typeof value === 'object') stack.push(value);
+      }
+    }
+    return items;
+  }
+
+  async function latest(input) {
+    const page = pageNumber(input && input.page);
+    const settings = input && input.settings && typeof input.settings === 'object' ? input.settings : {};
+    const channelId = channelIdFromSettings(settings);
+    let context = null;
+    let data = null;
+    for (let current = 1; current <= page; current++) {
+      data = await requestChannelPage(channelId, context);
+      if (current === page) break;
+      const next = data ? data.page_context : null;
+      if (!data || !data.has_next_page || !next || (typeof next !== 'object' && typeof next !== 'string')) {
+        return {items: [], nextPage: null};
+      }
+      context = next;
+    }
+    const found = channelItems(data || {});
+    const items = [];
+    for (const row of found) {
+      items.push(row.item);
+      await cacheItem(row.item.id, {
+        item: row.item, kind: row.kind, rawId: row.rawId, title: row.item.title,
+        cover: row.item.cover ? row.item.cover.url : '', description: row.item.description || '',
+        directors: [], actors: row.item.authors || [], tags: row.item.tags || [], metadata: row.item.metadata || {},
+      });
+    }
+    const nextPage = found.length > 0 && data && data.has_next_page && data.page_context ? page + 1 : null;
+    return {items, nextPage};
   }
 
   // ---------- 详情 ----------
@@ -1484,11 +1621,23 @@ export default function createPlugin(host) {
           defaultValue: '10000',
           options: {'4000': '4000 条（省流）', '10000': '10000 条（均衡）', '20000': '20000 条（丰富）'},
         },
+        {
+          key: 'homeChannel',
+          title: '发现页频道',
+          description: '发现页默认浏览的腾讯视频频道；切换后会重新加载该频道的推荐内容。',
+          type: 'radio',
+          defaultValue: '100101',
+          options: {
+            '100101': '首页推荐', '100113': '电视剧', '100173': '电影', '100109': '综艺',
+            '100119': '动漫', '100105': '纪录片', '100150': '少儿', '120188': '免费短剧',
+          },
+        },
       ],
     };
   }
 
   return {
+    latest,
     search: async (input) => {
       const page = pageNumber(input && input.page);
       const query = oneLine(input && input.query, 100);

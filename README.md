@@ -9,10 +9,11 @@
 2. 在 Orbis 中进入 **我的 → 来源管理 → 安装插件**，选择该 ZIP。
 3. 确认清单声明的 7 项 HTTPS 域名权限后安装，即可在搜索中检索腾讯视频内容并播放。
 
-> 当前为**搜索型影视源**（未声明 `browse` / `filters` 发现页能力）。
+> 已支持**发现页频道推荐流**（`browse` / `latest`）；暂未声明多维筛选（`filters`）。
 
 ## 功能
 
+- **发现页推荐流**：`latest({page})` 调用腾讯视频频道 `getPage` 推荐流（默认首页推荐，实测首页返回 22 个条目，支持翻页；可在设置中切换电视剧/电影/综艺/动漫/纪录片/少儿/免费短剧频道）。
 - **搜索**：`search({query, page})`，支持电视剧、电影、综艺、动漫、纪录片与单视频/片段条目，带分页、封面、演职员与简介。
 - **详情**：`detail({itemId})`，支持合集 `cid` 与单视频 `vid:<vid>`；合集返回简介、演员、导演、年份、类型、总集数与标签。
 - **选集**：`chapters({itemId, page})`，按腾讯视频 `vsite_episode_list` 分页（实测 46 集分 `30 + 16` 两页），自动过滤预告；单视频返回单个“正片”章节。
@@ -27,8 +28,8 @@
 
 ## 清单与权限
 
-- `id`: `org.orbis.tencentvideo`，`mediaType`: `video`，`version`: `1.0.0`，`apiVersion`: `0.1`
-- `features`: `account`、`accountProfile`、`library`、`accountSync:progress`、`accountSync:history`、`danmaku`
+- `id`: `org.orbis.tencentvideo`，`mediaType`: `video`，`version`: `1.1.0`，`apiVersion`: `0.1`
+- `features`: `browse`、`account`、`accountProfile`、`library`、`accountSync:progress`、`accountSync:history`、`danmaku`
 - `permissions.network.origins`：
   - `https://v.qq.com` — 登录页与主站
   - `https://*.video.qq.com` — 搜索/详情/选集/播放/弹幕/历史接口与字幕
@@ -42,6 +43,7 @@
 | 首选画质（含音质） | 自动 / 臻彩MAX 4K / 4K / 1080P / 720P / 480P / 270P | 实际可用受片源与账号会员权限限制 |
 | 编码偏好 | H.264（推荐） / H.265 | 部分设备可能不支持 H.265 |
 | 弹幕条数上限 | 4000 / 10000（默认） / 20000 | 超过时按时间均匀抽样覆盖全片 |
+| 发现页频道 | 首页推荐（默认）/ 电视剧 / 电影 / 综艺 / 动漫 / 纪录片 / 少儿 / 免费短剧 | 切换发现页 `latest()` 的推荐频道 |
 
 ## 开发与测试
 
@@ -51,13 +53,13 @@
 npm test
 ```
 
-离线夹具测试覆盖：搜索分页与字段归一化、合集/单视频详情、选集分页与预告过滤、多画质/试看/首选画质/字幕、分享链接、弹幕搜索与抽样、账号资料、观看历史分页、进度写入，以及历史接口拒绝自定义请求头后的无头重试。
+离线夹具测试覆盖：发现页 `latest()` 映射/翻页/频道设置、搜索分页与字段归一化、合集/单视频详情、选集分页与预告过滤、多画质/试看/首选画质/字幕、分享链接、弹幕搜索与抽样、账号资料、观看历史分页、进度写入，以及历史接口拒绝自定义请求头后的无头重试。
 
 ### 已完成的实测（2026-12-26，当前网络环境）
 
-- 离线单测：11/11 通过（`node --test test/tencent-video.test.mjs`）
+- 离线单测：12/12 通过（`node --test test/tencent-video.test.mjs`）
 - 官方仓库 `npm test`：181/181 通过；`npm run check` 通过
-- 实网 smoke（腾讯视频公开接口，sandbox 模式）：4/4 阶段通过；《庆余年》详情/46 集分页/正片 3 条画质线路，媒体 Range 请求返回 `HTTP 206`；《庆余年》第二集弹幕 10000 档 9090 条覆盖全片
+- 实网 smoke（腾讯视频公开接口，sandbox 模式）：4/4 阶段通过；发现页 `latest=22` 项、搜索 `34` 项；《庆余年》详情/46 集分页/正片 3 条画质线路，媒体 Range 请求返回 `HTTP 206`；《庆余年》第二集弹幕 10000 档 9090 条覆盖全片
 - ZIP 打包校验通过：`dist/tencent-video-orbis.zip`（源码与测试同仓库；ZIP 仅含 `manifest.json` 与 `index.js`）
 
 ### 已知边界
